@@ -3,9 +3,9 @@
 const assert = require("node:assert/strict");
 const { chromium } = require("playwright");
 
-const URL = "http://127.0.0.1:4173/";
+const SITE_URL = "http://127.0.0.1:4173/";
 const CART_KEY = "blackthorn_quote_cart";
-const ORIGIN = new URL(URL).origin;
+const ORIGIN = new URL(SITE_URL).origin;
 const CSP = "default-src 'self'; script-src 'self'; script-src-attr 'none'; style-src 'self'; style-src-attr 'none'; img-src 'self'; font-src 'self'; connect-src 'self'; manifest-src 'self'; media-src 'self'; worker-src 'none'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'self'";
 
 async function visit(context) {
@@ -22,7 +22,7 @@ async function visit(context) {
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", error => errors.push(String(error)));
-  const response = await page.goto(URL, { waitUntil: "load", timeout: 20000 });
+  const response = await page.goto(SITE_URL, { waitUntil: "load", timeout: 20000 });
   assert.equal(response.status(), 200);
   assert.equal(await page.locator("[style], [onclick], [onerror], script:not([src])").count(), 0);
   return { page, errors, violations };
