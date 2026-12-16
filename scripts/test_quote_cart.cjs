@@ -5,14 +5,27 @@ const { chromium } = require("playwright");
 
 const URL = "http://127.0.0.1:4173/";
 const CART_KEY = "blackthorn_quote_cart";
+const ORIGIN = new URL(URL).origin;
+const CSP = "default-src 'self'; script-src 'self'; script-src-attr 'none'; style-src 'self'; style-src-attr 'none'; img-src 'self'; font-src 'self'; connect-src 'self'; manifest-src 'self'; media-src 'self'; worker-src 'none'; object-src 'none'; base-uri 'none'; frame-src 'none'; form-action 'self'";
 
 async function visit(context) {
+  const violations = [];
+  await context.exposeBinding("__recordLocalCsp", (_source, directive) => violations.push(directive));
+  await context.addInitScript(() => document.addEventListener("securitypolicyviolation", e => window.__recordLocalCsp(e.effectiveDirective)));
+  await context.route("**/*", async route => {
+    const request = route.request();
+    if (new URL(request.url()).origin !== ORIGIN || !["GET", "HEAD"].includes(request.method())) return route.abort();
+    if (request.resourceType() !== "document") return route.continue();
+    const response = await route.fetch({ maxRedirects: 0 });
+    return route.fulfill({ response, headers: { ...response.headers(), "content-security-policy": CSP } });
+  });
   const page = await context.newPage();
   const errors = [];
   page.on("pageerror", error => errors.push(String(error)));
   const response = await page.goto(URL, { waitUntil: "load", timeout: 20000 });
   assert.equal(response.status(), 200);
-  return { page, errors };
+  assert.equal(await page.locator("[style], [onclick], [onerror], script:not([src])").count(), 0);
+  return { page, errors, violations };
 }
 
 async function main() {
@@ -20,7 +33,7 @@ async function main() {
   try {
     // Normal cart lifecycle: add, increment, persistence, decrement, remove.
     const context = await browser.newContext({ viewport: { width: 390, height: 844 } });
-    const { page, errors } = await visit(context);
+    const { page, errors, violations } = await visit(context);
     await page.evaluate(() => localStorage.clear());
     await page.reload({ waitUntil: "load" });
     assert.equal(await page.locator("[data-cart-count]").innerText(), "0");
@@ -64,6 +77,7 @@ async function main() {
     await page.locator('[data-filter="all"]').click();
     assert.equal(await page.locator(".plant-card:visible").count(), 6);
     assert.deepEqual(errors, []);
+    assert.deepEqual(violations, []);
     await context.close();
     console.log("PASS: cart quantities, totals, reload, removal, Escape and stage filters");
 
@@ -75,6 +89,7 @@ async function main() {
     assert.equal(await corrupt.page.locator("[data-cart-count]").innerText(), "0");
     await corrupt.page.locator(".plant-card[data-sku='queen-node'] [data-add-to-cart]").click();
     assert.equal(await corrupt.page.locator("[data-cart-count]").innerText(), "1");
+    assert.deepEqual(corrupt.violations, []);
     await broken.close();
     console.log("PASS: corrupted JSON recovery");
 
@@ -89,6 +104,7 @@ async function main() {
     await restored.page.locator("[data-cart-open]").click();
     assert.match(await restored.page.locator("[data-cart-items]").innerText(), /Queen Chloe Node Cutting/);
     assert.equal(await restored.page.locator("[data-cart-items] img").count(), 0);
+    assert.deepEqual(restored.violations, []);
     await tampered.close();
     console.log("PASS: stored cart prices and labels normalized to published inventory");
 
@@ -102,6 +118,7 @@ async function main() {
     assert.deepEqual(limited.errors, []);
     await limited.page.locator(".plant-card[data-sku='queen-node'] [data-add-to-cart]").click();
     assert.equal(await limited.page.locator("[data-cart-count]").innerText(), "1");
+    assert.deepEqual(limited.violations, []);
     await restricted.close();
     console.log("PASS: storage-unavailable in-memory cart");
 
@@ -118,6 +135,7 @@ async function main() {
     assert.ok((await test.page.locator("[data-cart-items]").innerText()).includes(injection));
     assert.equal(await test.page.evaluate(() => Boolean(window.__injected)), false);
     assert.deepEqual(test.errors, []);
+    assert.deepEqual(test.violations, []);
     await hostile.close();
     console.log("PASS: catalog titles display as text, never dynamic HTML");
 
@@ -130,10 +148,23 @@ async function main() {
     await bad.page.locator(".plant-card[data-sku='queen-node'] [data-add-to-cart]").click();
     assert.equal(await bad.page.locator("[data-cart-count]").innerText(), "0");
     assert.deepEqual(bad.errors, []);
+    assert.deepEqual(bad.violations, []);
     await badPrice.close();
     console.log("PASS: rejects malformed catalog price");
 
-    console.log("All static Tropical Plants functional browser smoke checks passed. No inquiry submitted.");
+    const desktop = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const wide = await visit(desktop);
+    await wide.page.locator('[data-filter="node"]').click();
+    assert.equal(await wide.page.locator(".plant-card:visible").count(), 1);
+    await wide.page.locator(".plant-card[data-sku='queen-node'] [data-add-to-cart]").click();
+    assert.equal(await wide.page.locator("[data-cart-total]").innerText(), "$38");
+    await wide.page.keyboard.press("Escape");
+    assert.equal(await wide.page.locator("[data-cart-panel]").getAttribute("aria-hidden"), "true");
+    assert.deepEqual(wide.violations, []);
+    assert.deepEqual(wide.errors, []);
+    await desktop.close();
+    console.log("PASS: desktop strict-CSP cart and filters");
+    console.log("All static Tropical Plants functional browser smoke checks passed under strict localhost CSP. No inquiry submitted or external requests made.");
   } finally {
     await browser.close();
   }
